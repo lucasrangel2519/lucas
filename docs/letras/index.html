@@ -66,6 +66,10 @@ textarea{min-height:110px;resize:vertical;line-height:1.45}
 .colors{display:flex;gap:6px;flex-wrap:wrap}
 .anal{font-size:14px}
 .anal li{margin:0 0 8px}
+.cue{display:grid;grid-template-columns:26px 92px minmax(0,1fr) 44px;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line);font-size:14px}
+.cue span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cue.on{color:var(--acc);font-weight:700}
+.cue input{padding:5px 6px}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 </style>
 </head>
@@ -141,6 +145,18 @@ textarea{min-height:110px;resize:vertical;line-height:1.45}
       <div class="sub">Fonte própria (.ttf, .otf, .woff2)</div>
       <input type="file" id="fontFile" accept=".ttf,.otf,.woff,.woff2" aria-label="Carregar fonte própria">
       <p class="hint">A fonte entra na lista de fontes de todas as camadas. Use as fontes originais que você tiver licença.</p>
+    </div>
+    <div class="pane" id="p-musica">
+      <h2>Letra sincronizada com a música</h2>
+      <p class="hint">1) Carregue o áudio (MP3, M4A, WAV ou até um vídeo). 2) Cole a letra na ordem em que é cantada, com uma linha em branco entre as telas; repita os refrões quantas vezes forem cantados. Uma tela com só <b>-</b> fica vazia (trecho instrumental). 3) Clique em <b>Marcar tempos</b> e aperte Espaço, ou o botão grande, no instante em que cada tela deve entrar.</p>
+      <input type="file" id="audFile" accept="audio/*,video/*" aria-label="Escolher o áudio da música">
+      <audio id="aud" controls style="width:100%;margin:8px 0"></audio>
+      <textarea id="songTxt" spellcheck="false" style="min-height:180px" placeholder="Rei do meu coração&#10;Seja o monte que percorro&#10;&#10;A fonte que eu bebo&#10;És minha canção"></textarea>
+      <label class="f"><span>Antecipar entrada</span><input type="range" id="lead" min="0" max="1.5" step="0.05"><output id="leadO"></output></label>
+      <div class="row"><button class="btn sm" id="mark">Marcar tempos</button><button class="btn sm" id="songPrev">Prévia com música</button><button class="btn sm pri" id="songRec">Gravar vídeo com música</button></div>
+      <button class="btn pri" id="tap" hidden style="width:100%;min-height:72px;margin-top:10px;font-size:18px">Próxima tela (Espaço)</button>
+      <p id="songMsg" class="hint" style="margin-top:10px"></p>
+      <div id="cues"></div>
     </div>
     <div class="pane" id="p-como">
       <h2>Como os vídeos de referência foram feitos</h2>
@@ -448,7 +464,7 @@ function drawBg(c, W, H, t, st) {
   const b = st.bg, sp = b.speed;
   if (b.type === 'solid') { c.fillStyle = b.base; c.fillRect(0, 0, W, H); return; }
   if (b.type === 'gradient') { const g = c.createLinearGradient(0, 0, W * .3, H); g.addColorStop(0, b.c1); g.addColorStop(1, b.base); c.fillStyle = g; c.fillRect(0, 0, W, H); return; }
-  const z = 1 + st.fx.camZoom * (t / st.dur);
+  const z = 1 + st.fx.camZoom * (st.bgT != null ? .5 - .5 * Math.cos(st.bgT * .08) : t / st.dur);
   if (b.type === 'media' && media) {
     const el = media.el, iw = el.videoWidth || el.naturalWidth, ih = el.videoHeight || el.naturalHeight;
     if (iw) {
@@ -575,7 +591,7 @@ function render(c, W, H, t, st, mode) {
   const s = H / 1080 * st.zoom;
   c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, W, H);
-  if (mode === 'normal') drawBg(c, W, H, t, st);
+  if (mode === 'normal') drawBg(c, W, H, st.bgT ?? t, st);
   else if (mode === 'green') { c.fillStyle = '#00b140'; c.fillRect(0, 0, W, H); }
   else if (mode === 'black') { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
   if (!T || T.width !== W || T.height !== H) { T = mk(W, H); T2 = mk(W, H); }
@@ -583,7 +599,7 @@ function render(c, W, H, t, st, mode) {
   X.setTransform(1, 0, 0, 1, 0, 0); X.clearRect(0, 0, W, H);
   // ajuste automático de largura
   let fit = 1;
-  const widest = Math.max(...st.layers.map(l => { X.save(); const lay = layout(X, l, s, st); X.restore(); return (lay.maxW * l.scaleX / 2 + Math.abs(l.x * s)) * 2; }));
+  const widest = Math.max(0, ...st.layers.map(l => { X.save(); const lay = layout(X, l, s, st); X.restore(); return (lay.maxW * l.scaleX / 2 + Math.abs(l.x * s)) * 2; }));
   if (widest > W * .88) fit = W * .88 / widest;
   const sf = s * fit;
   for (const l of st.layers) { if (l.anim === 'pen') drawLayerPen(X, l, W, H, sf, t, st); else drawLayer(X, l, W, H, sf, t, st); }
@@ -606,12 +622,12 @@ function render(c, W, H, t, st, mode) {
   }
   c.drawImage(T, 0, 0);
   c.restore();
-  if (mode === 'normal') drawFx(c, W, H, t, st, f);
+  if (mode === 'normal') drawFx(c, W, H, st.bgT ?? t, st, f);
   c.restore();
 }
 
 /* ================= interface ================= */
-const TABS = [['texto', 'Texto'], ['camadas', 'Camadas'], ['fundo', 'Fundo'], ['efeitos', 'Efeitos'], ['exportar', 'Exportar'], ['como', 'Análise']];
+const TABS = [['texto', 'Texto'], ['camadas', 'Camadas'], ['fundo', 'Fundo'], ['efeitos', 'Efeitos'], ['exportar', 'Exportar'], ['musica', 'Música'], ['como', 'Análise']];
 $('tabs').innerHTML = TABS.map(([k, n], i) => `<button role="tab" aria-selected="${i === 0}" data-k="${k}">${n}</button>`).join('');
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -792,7 +808,8 @@ function st() { return Object.assign({}, S, { upperOK: $('upper').checked }); }
 function draw() { sizeCanvas(); render(ctx, cv.width, cv.height, tNow, st(), 'normal'); updTime(); }
 function updTime() { $('tm').textContent = `${tNow.toFixed(1).replace('.', ',')} / ${S.dur.toFixed(1).replace('.', ',')} s`; $('scrub').value = Math.round(tNow / S.dur * 1000); }
 function loop(now) {
-  if (playing && !recording) {
+  if (songOn() && !recording) drawSong();
+  else if (playing && !recording) {
     tNow = (now - t0) / 1000;
     if (tNow > S.dur) { t0 = now; tNow = 0; }
     draw();
@@ -804,7 +821,7 @@ $('rew').onclick = () => { tNow = 0; t0 = performance.now(); draw(); };
 $('scrub').oninput = () => { tNow = $('scrub').value / 1000 * S.dur; t0 = performance.now() - tNow * 1000; if (!playing) draw(); };
 $('hq').onchange = draw;
 $('fmt').onchange = () => { S.fmt = $('fmt').value; changed(false); thumbs(); };
-document.addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('play').click(); } });
+document.addEventListener('keydown', e => { if (marking && e.code === 'Space' && document.activeElement.tagName !== 'TEXTAREA') { e.preventDefault(); tap(); return; } if (marking && e.code === 'Escape') { stopMark(); return; } if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('play').click(); } });
 
 /* miniaturas dos estilos */
 $('presets').innerHTML = PRESETS.map((p, i) => `<button class="preset" data-i="${i}" aria-pressed="false"><canvas width="384" height="216"></canvas><span>${esc(p.name)}</span></button>`).join('');
@@ -899,6 +916,107 @@ $('loadJ').onchange = async e => {
   try { const o = JSON.parse(await f.text()); if (!Array.isArray(o.layers)) throw 0; o.layers = o.layers.map(x => L(x)); S = Object.assign(fromPreset(0), o); changed(true); loadFonts(); say('Projeto aberto.'); }
   catch (err) { say('Esse arquivo não é um projeto do Letreiro.'); }
 };
+
+/* ================= música sincronizada ================= */
+const aud = $('aud');
+let SONG = { text: '', times: [], lead: .3 }, marking = false, mIdx = 0, actx = null, aSrc = null, aDest = null;
+try { const o = JSON.parse(localStorage.getItem('letreiro.song')); if (o && typeof o.text === 'string') SONG = Object.assign(SONG, o); } catch (e) {}
+const saveSong = () => { try { localStorage.setItem('letreiro.song', JSON.stringify(SONG)); } catch (e) {} };
+const screens = () => SONG.text.split(/\n\s*\n/).map(b => b.split('\n').map(x => x.trim()).filter(Boolean)).filter(b => b.length);
+const songSay = m => { $('songMsg').textContent = m; };
+const fmtT = v => { const m = Math.floor(v / 60), sec = v - m * 60; return m + ':' + sec.toFixed(1).padStart(4, '0').replace('.', ','); };
+function songSt(T) {
+  const sc = screens(), tm = SONG.times, base = st();
+  let i = -1;
+  for (let k = 0; k < sc.length; k++) if (tm[k] != null && tm[k] - SONG.lead <= T) i = k;
+  if (i < 0 || sc[i][0] === '-') return { ss: Object.assign(base, { layers: [], bgT: T, dur: 1, outro: 0 }), t: 0, i };
+  const s0 = tm[i] - SONG.lead;
+  let s1 = (aud.duration || s0 + 8);
+  for (let k = i + 1; k < sc.length; k++) if (tm[k] != null) { s1 = tm[k] - SONG.lead; break; }
+  const layers = sc[i].map((tx, j) => {
+    const n = S.layers.length, c = clone(S.layers[Math.min(j, n - 1)]);
+    if (j >= n) { c.y += 140 * (j - n + 1); c.start += .6; }
+    c.text = tx; return c;
+  });
+  const d = Math.max(.5, s1 - s0);
+  return { ss: Object.assign(base, { layers, dur: d, outro: Math.min(.6, d * .12), bgT: T }), t: T - s0, i };
+}
+const songOn = () => aud.src && (!aud.paused || marking);
+let lastCue = -2;
+function drawSong() {
+  const T = aud.currentTime, { ss, t, i } = songSt(T);
+  sizeCanvas(); render(ctx, cv.width, cv.height, t, ss, 'normal');
+  $('tm').textContent = `${fmtT(T)} / ${fmtT(aud.duration || 0)}`;
+  if (i !== lastCue) { lastCue = i; document.querySelectorAll('.cue').forEach((r, k) => r.classList.toggle('on', k === i)); }
+}
+function renderCues() {
+  const sc = screens();
+  $('cues').innerHTML = sc.map((b, i) => `<div class="cue"><b>${i + 1}</b><input type="number" step="0.01" min="0" data-i="${i}" value="${SONG.times[i] ?? ''}" aria-label="Início da tela ${i + 1} em segundos"><span>${esc(b.join(' / '))}</span><button class="btn sm" data-go="${i}" aria-label="Ouvir a partir da tela ${i + 1}">▶</button></div>`).join('');
+  const ok = SONG.times.filter((x, i) => x != null && i < sc.length).length;
+  songSay(sc.length ? `${sc.length} telas, ${ok} com tempo marcado.` : 'Cole a letra acima.');
+  lastCue = -2;
+}
+$('songTxt').value = SONG.text; $('lead').value = SONG.lead; $('leadO').textContent = fmtN(SONG.lead) + ' s'; renderCues();
+$('songTxt').addEventListener('input', () => { SONG.text = $('songTxt').value; saveSong(); renderCues(); });
+$('lead').addEventListener('input', () => { SONG.lead = +$('lead').value; $('leadO').textContent = fmtN(SONG.lead) + ' s'; saveSong(); });
+$('cues').addEventListener('change', e => { const i = e.target.dataset.i; if (i == null) return; SONG.times[+i] = e.target.value === '' ? null : +e.target.value; saveSong(); renderCues(); if (aud.paused) drawSong(); });
+$('cues').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (!b || !aud.src) return; const v = SONG.times[+b.dataset.go]; aud.currentTime = Math.max(0, (v ?? 0) - SONG.lead - 1); aud.play().catch(() => {}); });
+$('audFile').onchange = e => { const f = e.target.files[0]; if (!f) return; aud.src = URL.createObjectURL(f); songSay('Áudio carregado: ' + f.name); };
+aud.addEventListener('seeked', () => { if (aud.paused && !recording) drawSong(); });
+aud.addEventListener('loadedmetadata', () => { if (!recording) drawSong(); });
+$('songPrev').onclick = () => { if (!aud.src) return songSay('Carregue o áudio primeiro.'); if (aud.paused) { aud.play().catch(() => {}); } else aud.pause(); };
+function tap() {
+  if (!marking) return;
+  SONG.times[mIdx] = +aud.currentTime.toFixed(2); mIdx++; saveSong(); renderCues();
+  const n = screens().length;
+  if (mIdx >= n) stopMark(); else $('tap').textContent = `Próxima: tela ${mIdx + 1} de ${n} (Espaço)`;
+}
+function stopMark() { marking = false; $('tap').hidden = true; songSay('Tempos marcados. Ajuste qualquer um nos campos abaixo, se precisar.'); }
+$('tap').onclick = tap;
+$('mark').onclick = () => {
+  if (!aud.src) return songSay('Carregue o áudio primeiro.');
+  const n = screens().length; if (!n) return songSay('Cole a letra primeiro.');
+  marking = true; mIdx = 0; SONG.times = []; renderCues();
+  $('tap').hidden = false; $('tap').textContent = `Tela 1 de ${n}: aperte quando ela começar (Espaço)`; $('tap').focus();
+  aud.currentTime = 0; aud.play().catch(() => {});
+};
+async function recordSong() {
+  if (!aud.src) return songSay('Carregue o áudio primeiro.');
+  const sc = screens(); if (!sc.length || SONG.times.filter(x => x != null).length === 0) return songSay('Marque os tempos antes de gravar.');
+  if (!okM.length) return songSay('Este navegador não grava vídeo.');
+  if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); aSrc = actx.createMediaElementSource(aud); aDest = actx.createMediaStreamDestination(); aSrc.connect(actx.destination); aSrc.connect(aDest); }
+  await actx.resume();
+  const sel = okM[+$('mime').value] || okM[0];
+  const cands = sel[2] === 'mp4' ? ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1.640028,opus', 'video/mp4;codecs=avc1,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'] : ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+  const mime = cands.find(m => MediaRecorder.isTypeSupported(m)); const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+  const [W, H] = dims(), fps = +$('fps').value, mode = $('bgMode').value;
+  const Rc = mk(W, H), rc = Rc.getContext('2d'); Rc.style.cssText = 'position:fixed;left:-99999px;top:0;width:2px;height:2px'; document.body.appendChild(Rc);
+  const stream = new MediaStream([...Rc.captureStream(fps).getVideoTracks(), ...aDest.stream.getAudioTracks()]);
+  const chunks = [], rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: +$('kbps').value * 1e6, audioBitsPerSecond: 192000 });
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const done = new Promise(r => rec.onstop = r);
+  aud.pause(); aud.loop = false; aud.currentTime = 0; await new Promise(r => setTimeout(r, 200));
+  recording = true; $('songRec').disabled = true;
+  const fr = () => { const { ss, t } = songSt(aud.currentTime); render(rc, W, H, t, ss, mode); };
+  fr(); rec.start(250);
+  await aud.play();
+  await new Promise(res => {
+    const tick = () => {
+      if (aud.ended || aud.paused) return res();
+      fr(); ctx.drawImage(Rc, 0, 0, cv.width, cv.height);
+      $('tm').textContent = `${fmtT(aud.currentTime)} / ${fmtT(aud.duration)}`;
+      songSay(`Gravando… ${Math.round(aud.currentTime / aud.duration * 100)}% (deixe a aba visível)`);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  await new Promise(r => setTimeout(r, 200)); rec.stop(); await done; Rc.remove();
+  recording = false; $('songRec').disabled = false;
+  const name = slug(sc[0].join(' ')) + '-com-musica.' + ext;
+  songSay('Pronto: ' + name);
+  return saveFile(name, new Blob(chunks, { type: mime.split(';')[0] }));
+}
+$('songRec').onclick = recordSong;
 
 /* ================= início ================= */
 function start(data) {
