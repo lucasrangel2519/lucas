@@ -153,6 +153,8 @@ textarea{min-height:110px;resize:vertical;line-height:1.45}
       <audio id="aud" controls style="width:100%;margin:8px 0"></audio>
       <textarea id="songTxt" spellcheck="false" style="min-height:180px" placeholder="Rei do meu coração&#10;Seja o monte que percorro&#10;&#10;A fonte que eu bebo&#10;És minha canção"></textarea>
       <label class="f"><span>Antecipar entrada</span><input type="range" id="lead" min="0" max="1.5" step="0.05"><output id="leadO"></output></label>
+      <label class="row" style="font-size:14px;margin:4px 0"><input type="checkbox" id="vary"> Variar a entrada de cada tela</label>
+      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="karaoke"> Acender a palavra cantada na linha grande</label>
       <div class="row"><button class="btn sm" id="mark">Marcar tempos</button><button class="btn sm" id="songPrev">Prévia com música</button><button class="btn sm pri" id="songRec">Gravar vídeo com música</button></div>
       <button class="btn pri" id="tap" hidden style="width:100%;min-height:72px;margin-top:10px;font-size:18px">Próxima tela (Espaço)</button>
       <p id="songMsg" class="hint" style="margin-top:10px"></p>
@@ -209,7 +211,7 @@ const L = (o) => Object.assign({
   x: 0, y: 0, align: 'center', track: 0, scaleX: 1, skew: 0, rotate: 0, lh: 1,
   glow: 0, glowColor: '#ffffff', shadow: 0,
   anim: 'fade', unit: 'word', start: 0, stagger: .2, adur: .8, ease: 'out', blur: 16, dy: 0, dx: 0, from: 1,
-  idle: 'none'
+  idle: 'none', hl: 0
 }, o);
 
 const PRESETS = [
@@ -258,6 +260,7 @@ const PRESETS = [
     ] }
 ];
 
+PRESETS.forEach(p => { p.fx = Object.assign({ particles: 0, pulse: 0, flash: 0 }, p.fx); });
 const FONTS = ['Abril Fatface', 'Allura', 'Anton', 'Archivo Black', 'Bebas Neue', 'Caveat Brush', 'Cinzel', 'Cormorant Garamond', 'DM Serif Display', 'Dancing Script', 'Great Vibes', 'Italiana', 'Kaushan Script', 'League Gothic', 'Marcellus', 'Montserrat', 'Mrs Saint Delafield', 'Oswald', 'Permanent Marker', 'Playfair Display', 'Poppins', 'Syne', 'Yellowtail'];
 
 /* ================= estado ================= */
@@ -290,7 +293,7 @@ function layout(c, l, s, st) {
   const lines = raw.split('|');
   const ch = capH(c, font);
   const gap = px * l.lh;
-  let unitL = 0, unitW = 0;
+  let unitL = 0, unitW = 0, wiC = 0;
   const out = [];
   let maxW = 0;
   lines.forEach((ln, li) => {
@@ -302,7 +305,8 @@ function layout(c, l, s, st) {
     maxW = Math.max(maxW, width);
     const pieces = [];
     if (l.unit === 'letter') {
-      chars.forEach((o, i) => { if (o.k.trim()) pieces.push({ str: o.k, x: pre(i), w: pre(i + 1) - pre(i), acc: o.acc, u: unitL++ }); });
+      chars.forEach((o, i) => { if (!o.k.trim()) { if (i > 0 && chars[i - 1].k.trim()) wiC++; return; } pieces.push({ str: o.k, x: pre(i), w: pre(i + 1) - pre(i), acc: o.acc, u: unitL++, wi: wiC }); });
+      if (chars.length && chars[chars.length - 1].k.trim()) wiC++;
     } else {
       let i = 0;
       while (i < chars.length) {
@@ -320,7 +324,7 @@ function layout(c, l, s, st) {
   });
   if (l.unit === 'word') { // renumera palavras sequenciais
     let n = -1, last = null;
-    out.forEach(ln => ln.pieces.forEach(p => { if (p.wordStart || last === null) n++; p.u = n; last = p; }));
+    out.forEach(ln => ln.pieces.forEach(p => { if (p.wordStart || last === null) n++; p.u = n; p.wi = n; last = p; }));
   }
   return { lines: out, ch, px, font, maxW, h: gap * (lines.length - 1) + ch };
 }
@@ -370,7 +374,7 @@ function drawLayer(c, l, W, H, s, t, st) {
   if (l.idle === 'breathe') { const b = 1 + .012 * Math.sin(t * 1.1); c.scale(b, b); }
   c.font = lay.font; c.textBaseline = 'alphabetic';
   if (HAS_LS) c.letterSpacing = (l.track * s) + 'px';
-  let nU = 0; lay.lines.forEach(ln => ln.pieces.forEach(p => nU = Math.max(nU, p.u + 1)));
+  let nU = 0, nWords = 0; lay.lines.forEach(ln => ln.pieces.forEach(p => { nU = Math.max(nU, p.u + 1); if (p.wi != null) nWords = Math.max(nWords, p.wi + 1); }));
   const fillMain = makeFill(c, l, lay, false, t), fillAcc = makeFill(c, l, lay, true, t);
   const shimmer = l.idle === 'shimmer' ? (() => {
     const cyc = 5, ph = ((t - start - dur) % cyc + cyc) % cyc / cyc;
@@ -395,11 +399,20 @@ function drawLayer(c, l, W, H, s, t, st) {
         o.dx = l.dx * s * inv;
       }
       if (l.idle === 'float') o.dy += Math.sin(t * .9 + p.u * .7) * 3;
+      let pop = 0;
+      if (l.hl > 0 && p.wi != null) {
+        const tw = l.wordTimes && l.wordTimes[p.wi] != null ? l.wordTimes[p.wi] : (() => { const a0 = (l.start + l.adur) / st.speed, a1 = Math.max(a0 + .5, (st.dur || 8) * .8); return a0 + (a1 - a0) * p.wi / Math.max(1, nWords); })();
+        const act = clamp((t - tw) / .18);
+        o.a *= (1 - l.hl) + l.hl * act;
+        pop = Math.sin(Math.PI * clamp((t - tw) / .45));
+        o.sc *= 1 + .07 * pop; o.dy -= 7 * pop;
+      }
       c.save();
       c.globalAlpha = clamp(o.a);
       if (o.blur > .3 && HAS_FILTER) c.filter = `blur(${(o.blur * s).toFixed(1)}px)`;
       if (l.shadow) { c.shadowColor = `rgba(0,0,0,${.55 * l.shadow})`; c.shadowBlur = 30 * s; c.shadowOffsetY = 8 * s; }
       if (l.glow) { c.shadowColor = rgba(l.glowColor, clamp(l.glow)); c.shadowBlur = 40 * s * l.glow + 6 * s; c.shadowOffsetY = 0; }
+      if (pop > .01) { c.shadowColor = rgba(l.glowColor || '#ffffff', clamp(.35 + .6 * pop)); c.shadowBlur = (20 + 40 * pop) * s; c.shadowOffsetY = 0; }
       c.translate(cx + o.dx * (l.anim === 'arc' ? 1 : s), py + o.dy * (l.anim === 'arc' ? 1 : s) - lay.ch / 2);
       if (o.rot) c.rotate(o.rot);
       if (o.sc !== 1) c.scale(o.sc, o.sc);
@@ -582,6 +595,27 @@ function drawFx(c, W, H, t, st, f) {
     c.fillStyle = g; c.fillRect(0, 0, W, H);
   }
   drawGrain(c, W, H, x.grain, f);
+  if (x.particles > 0) {
+    c.save(); c.globalCompositeOperation = 'screen';
+    const n = Math.round(46 * x.particles);
+    for (let i = 0; i < n; i++) {
+      const sp = .018 + rnd(i * 3.1) * .05, ph = rnd(i * 7.7) * 1.3;
+      const y = H * (1.15 - ((t * sp + ph) % 1.3)), xx = W * rnd(i * 1.9) + Math.sin(t * .4 + i) * 40 * s;
+      const big = rnd(i * 5.3) > .8, r = (big ? 14 + rnd(i) * 26 : 2 + rnd(i * 2.2) * 5) * s;
+      const a = (big ? .10 : .45) * (.6 + .4 * Math.sin(t * 1.3 + i * 2.1)) * Math.min(1, x.particles * 1.5);
+      const g = c.createRadialGradient(xx, y, 0, xx, y, r);
+      g.addColorStop(0, `rgba(255,255,255,${a})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = g; c.fillRect(xx - r, y - r, r * 2, r * 2);
+    }
+    c.restore();
+  }
+  if (x.flash > 0 && st.cueAge != null && st.cueAge >= 0 && st.cueAge < .9) {
+    const k = st.cueAge / .9, a = (1 - k) ** 2 * x.flash, bx = lerp(-.3, 1.3, EASE.out(k)) * W;
+    c.save(); c.globalCompositeOperation = 'screen';
+    const g = c.createLinearGradient(bx - W * .35, 0, bx + W * .35, H * .3);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(.5, rgba(x.leakColor || '#ffffff', a * .55)); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H); c.restore();
+  }
   if (x.flicker > 0) { const v = (rnd(f * 1.7) - .5) * x.flicker * .5; c.save(); c.fillStyle = v > 0 ? `rgba(255,255,255,${v * .5})` : `rgba(0,0,0,${-v})`; c.fillRect(0, 0, W, H); c.restore(); }
 }
 
@@ -593,6 +627,8 @@ function render(c, W, H, t, st, mode) {
   c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, W, H);
   if (mode === 'normal') drawBg(c, W, H, st.bgT ?? t, st);
+  const beat = (st.beat || 0) * (st.fx.pulse || 0);
+  if (mode === 'normal' && beat > .01) { c.save(); c.globalCompositeOperation = 'screen'; c.fillStyle = rgba(st.bg.c2 || '#ffffff', beat * .16); c.fillRect(0, 0, W, H); c.restore(); }
   else if (mode === 'green') { c.fillStyle = '#00b140'; c.fillRect(0, 0, W, H); }
   else if (mode === 'black') { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
   if (!T || T.width !== W || T.height !== H) { T = mk(W, H); T2 = mk(W, H); }
@@ -603,6 +639,7 @@ function render(c, W, H, t, st, mode) {
   const widest = Math.max(0, ...st.layers.map(l => { X.save(); const lay = layout(X, l, s, st); X.restore(); return (lay.maxW * l.scaleX / 2 + Math.abs(l.x * s)) * 2; }));
   if (widest > W * .88) fit = W * .88 / widest;
   const sf = s * fit;
+  if (beat > .01) { const k = 1 + .02 * beat; X.translate(W / 2, H / 2); X.scale(k, k); X.translate(-W / 2, -H / 2); }
   for (const l of st.layers) { if (l.anim === 'pen') drawLayerPen(X, l, W, H, sf, t, st); else drawLayer(X, l, W, H, sf, t, st); }
   // grão dentro do texto
   if (st.fx.textGrain > 0) { X.save(); X.globalCompositeOperation = 'source-atop'; X.globalAlpha = st.fx.textGrain; X.drawImage(grainTiles[(((f | 0) % 4) + 4) % 4], 0, 0, W, H); X.restore(); }
@@ -610,8 +647,9 @@ function render(c, W, H, t, st, mode) {
   let outA = 1;
   if (st.outro > 0) outA = clamp((st.dur - t) / st.outro);
   c.save(); c.globalAlpha = outA;
+  if (outA < 1) c.translate(0, -((1 - outA) ** 2) * 50 * s);
   if (outA < 1 && HAS_FILTER) c.filter = `blur(${((1 - outA) * 14 * s).toFixed(1)}px)`;
-  if (st.fx.glow > 0 && HAS_FILTER) { c.save(); c.globalCompositeOperation = mode === 'alpha' ? 'source-over' : 'screen'; c.globalAlpha = outA * st.fx.glow; c.filter = `blur(${(28 * s).toFixed(1)}px)`; c.drawImage(T, 0, 0); c.restore(); }
+  if (st.fx.glow > 0 && HAS_FILTER) { c.save(); c.globalCompositeOperation = mode === 'alpha' ? 'source-over' : 'screen'; c.globalAlpha = clamp(outA * st.fx.glow * (1 + beat * .9)); c.filter = `blur(${(28 * s).toFixed(1)}px)`; c.drawImage(T, 0, 0); c.restore(); }
   const ch = st.fx.chroma * s * (1 + .3 * Math.sin(t * 7) * (rnd(f) > .85 ? 3 : 1));
   if (ch > .3) {
     const Y = T2.getContext('2d');
@@ -697,6 +735,7 @@ ${field(p + 'dy', 'Sobe de / curva', 'range', { min: -300, max: 300, step: 1 })}
 ${field(p + 'dx', 'Vem do lado', 'range', { min: -300, max: 300, step: 1 })}
 ${field(p + 'from', 'Escala inicial', 'range', { min: .3, max: 2, step: .01 })}
 ${field(p + 'idle', 'Depois de entrar', 'select', { opts: IDLES })}
+${field(p + 'hl', 'Acender palavra a palavra', 'range', { min: 0, max: 1, step: .01 })}
 <div class="row" style="margin-top:8px"><button class="btn sm" data-act="up">Subir</button><button class="btn sm" data-act="dup">Duplicar</button><button class="btn sm" data-act="del">Excluir</button></div>
 </div></details>`;
   }).join('');
@@ -725,7 +764,8 @@ function renderFx() {
   $('fxForm').innerHTML = [
     ['fx.grain', 'Grão de filme', 0, .5, .01], ['fx.textGrain', 'Grão no texto', 0, .6, .01], ['fx.scan', 'Linhas VHS', 0, 1, .01], ['fx.chroma', 'Aberração cromática', 0, 12, .1],
     ['fx.glow', 'Brilho do texto', 0, 1, .01], ['fx.vignette', 'Vinheta', 0, 1, .01], ['fx.flicker', 'Tremulação', 0, .5, .01], ['fx.dust', 'Poeira e riscos', 0, 1, .01],
-    ['fx.leak', 'Vazamento de luz', 0, 1, .01], ['fx.tint', 'Tom de cor', 0, 1, .01]
+    ['fx.leak', 'Vazamento de luz', 0, 1, .01], ['fx.tint', 'Tom de cor', 0, 1, .01],
+    ['fx.particles', 'Partículas de luz', 0, 1, .01], ['fx.pulse', 'Pulso no ritmo (com música)', 0, 1, .01], ['fx.flash', 'Clarão na troca de tela', 0, 1, .01]
   ].map(([p, n, a, b, s]) => field(p, n, 'range', { min: a, max: b, step: s })).join('') +
     field('fx.vigColor', 'Cor da vinheta', 'color') + field('fx.leakColor', 'Cor da luz', 'color') + field('fx.tintColor', 'Cor do tom', 'color');
 }
@@ -989,7 +1029,15 @@ $('loadJ').onchange = async e => {
 
 /* ================= música sincronizada ================= */
 const aud = $('aud');
-let audFileObj = null, SONG = { text: '', times: [], lead: .3 }, marking = false, mIdx = 0, actx = null, aSrc = null, aDest = null;
+let beatEnv = null;
+const VARIANTS = [
+  [{}, {}],
+  [{ anim: 'fade', unit: 'letter', dy: -30, blur: 14 }, { anim: 'fade', unit: 'letter', stagger: .035, adur: .7, dy: 70, blur: 22, ease: 'back' }],
+  [{ anim: 'fade', unit: 'word', dx: -140, blur: 16 }, { anim: 'fade', unit: 'word', dx: 180, dy: 0, blur: 30, stagger: .16, ease: 'expo' }],
+  [{ anim: 'fade', unit: 'line', from: .7, blur: 20 }, { anim: 'fade', unit: 'word', from: 1.7, blur: 34, stagger: .18, ease: 'expo' }],
+  [{ anim: 'arc', unit: 'letter', dy: 120, blur: 8, stagger: .03 }, { anim: 'fade', unit: 'letter', from: .55, blur: 10, stagger: .03, adur: .6, ease: 'back' }]
+];
+let audFileObj = null, SONG = { text: '', times: [], lead: .3, vary: false, karaoke: false }, marking = false, mIdx = 0, actx = null, aSrc = null, aDest = null;
 try { const o = JSON.parse(localStorage.getItem('letreiro.song')); if (o && typeof o.text === 'string') SONG = Object.assign(SONG, o); } catch (e) {}
 const saveSong = () => { try { localStorage.setItem('letreiro.song', JSON.stringify(SONG)); } catch (e) {} };
 const screens = () => SONG.text.split(/\n\s*\n/).map(b => b.split('\n').map(x => x.trim()).filter(Boolean)).filter(b => b.length);
@@ -999,17 +1047,22 @@ function songSt(T) {
   const sc = screens(), tm = SONG.times, base = st();
   let i = -1;
   for (let k = 0; k < sc.length; k++) if (tm[k] != null && tm[k] - SONG.lead <= T) i = k;
-  if (i < 0 || sc[i][0] === '-') return { ss: Object.assign(base, { layers: [], bgT: T, dur: 1, outro: 0 }), t: 0, i };
+  if (i < 0 || sc[i][0] === '-') return { ss: Object.assign(base, { layers: [], bgT: T, dur: 1, outro: 0, beat: beatEnv ? beatEnv[Math.floor(T * 30)] || 0 : 0 }), t: 0, i };
   const s0 = tm[i] - SONG.lead;
   let s1 = (aud.duration || s0 + 8);
   for (let k = i + 1; k < sc.length; k++) if (tm[k] != null) { s1 = tm[k] - SONG.lead; break; }
   const layers = sc[i].map((tx, j) => {
     const n = S.layers.length, c = clone(S.layers[Math.min(j, n - 1)]);
     if (j >= n) { c.y += 140 * (j - n + 1); c.start += .6; }
+    if (SONG.vary) Object.assign(c, VARIANTS[i % VARIANTS.length][Math.min(j, 1)] || {});
+    if (SONG.karaoke && j === sc[i].length - 1 && sc[i].length > 1) c.hl = c.hl || .7;
+    const wt = SONG.words && SONG.words[i] && SONG.words[i][j];
+    if (wt) c.wordTimes = wt.map(x => x == null ? null : x - s0);
     c.text = tx; return c;
   });
   const d = Math.max(.5, s1 - s0);
-  return { ss: Object.assign(base, { layers, dur: d, outro: Math.min(.6, d * .12), bgT: T }), t: T - s0, i };
+  const beat = beatEnv ? beatEnv[Math.floor(T * 30)] || 0 : 0;
+  return { ss: Object.assign(base, { layers, dur: d, outro: Math.min(.6, d * .12), bgT: T, beat, cueAge: T - s0 }), t: T - s0, i };
 }
 const songOn = () => aud.src && (!aud.paused || marking);
 let lastCue = -2;
@@ -1026,12 +1079,30 @@ function renderCues() {
   songSay(sc.length ? `${sc.length} telas, ${ok} com tempo marcado.` : 'Cole a letra acima.');
   lastCue = -2;
 }
+$('vary').checked = !!SONG.vary; $('karaoke').checked = !!SONG.karaoke;
+$('vary').onchange = () => { SONG.vary = $('vary').checked; saveSong(); if (aud.paused) drawSong(); };
+$('karaoke').onchange = () => { SONG.karaoke = $('karaoke').checked; saveSong(); if (aud.paused) drawSong(); };
 $('songTxt').value = SONG.text; $('lead').value = SONG.lead; $('leadO').textContent = fmtN(SONG.lead) + ' s'; renderCues();
 $('songTxt').addEventListener('input', () => { SONG.text = $('songTxt').value; saveSong(); renderCues(); });
 $('lead').addEventListener('input', () => { SONG.lead = +$('lead').value; $('leadO').textContent = fmtN(SONG.lead) + ' s'; saveSong(); });
 $('cues').addEventListener('change', e => { const i = e.target.dataset.i; if (i == null) return; SONG.times[+i] = e.target.value === '' ? null : +e.target.value; saveSong(); renderCues(); if (aud.paused) drawSong(); });
 $('cues').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (!b || !aud.src) return; const v = SONG.times[+b.dataset.go]; aud.currentTime = Math.max(0, (v ?? 0) - SONG.lead - 1); aud.play().catch(() => {}); });
-$('audFile').onchange = e => { const f = e.target.files[0]; if (!f) return; audFileObj = f; aud.src = URL.createObjectURL(f); songSay('Áudio carregado: ' + f.name); };
+async function analyzeBeat(f) {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await ac.decodeAudioData(await f.arrayBuffer()); ac.close();
+    const off = new OfflineAudioContext(1, buf.length, buf.sampleRate), src = off.createBufferSource(), lp = off.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 160; src.buffer = buf; src.connect(lp); lp.connect(off.destination); src.start();
+    const d = (await off.startRendering()).getChannelData(0), hop = buf.sampleRate / 30, n = Math.floor(d.length / hop), rms = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let a = 0; const o = Math.floor(i * hop); for (let k = 0; k < hop; k += 4) a += d[o + k] ** 2; rms[i] = Math.sqrt(a / (hop / 4)); }
+    const on = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let m = 0, c = 0; for (let k = Math.max(0, i - 15); k < i; k++) { m += rms[k]; c++; } on[i] = Math.max(0, rms[i] - (c ? m / c : 0)); }
+    const srt = Array.from(on).sort((a, b) => a - b), p95 = srt[Math.floor(n * .95)] || 1;
+    beatEnv = new Float32Array(n); let b = 0;
+    for (let i = 0; i < n; i++) { b = Math.max(clamp(on[i] / p95), b * .8); beatEnv[i] = b; }
+  } catch (e) { beatEnv = null; }
+}
+$('audFile').onchange = e => { const f = e.target.files[0]; if (!f) return; audFileObj = f; analyzeBeat(f); aud.src = URL.createObjectURL(f); songSay('Áudio carregado: ' + f.name); };
 aud.addEventListener('seeked', () => { if (aud.paused && !recording) drawSong(); });
 aud.addEventListener('loadedmetadata', () => { if (!recording) drawSong(); });
 $('songPrev').onclick = () => { if (!aud.src) return songSay('Carregue o áudio primeiro.'); if (aud.paused) { aud.play().catch(() => {}); } else aud.pause(); };
@@ -1101,14 +1172,14 @@ async function recordSong() {
 $('songRec').onclick = recordSong;
 
 /* API para renderização quadro a quadro (scripts de exportação offline) */
-window.__letreiro = { render, songSt, mk, state: () => S, song: () => SONG, cur: st };
+window.__letreiro = { render, songSt, mk, state: () => S, song: () => SONG, cur: st, beat: () => beatEnv };
 
 /* ================= início ================= */
 function start(data) {
   let saved = data && data.layers ? data : null;
   if (!saved) { try { saved = JSON.parse(localStorage.getItem('letreiro.v1')); } catch (e) {} }
   S = fromPreset(0);
-  if (saved && Array.isArray(saved.layers)) { saved.layers = saved.layers.map(x => L(x)); S = Object.assign(S, saved); }
+  if (saved && Array.isArray(saved.layers)) { saved.layers = saved.layers.map(x => L(x)); S = Object.assign(S, saved); S.fx = Object.assign({ particles: 0, pulse: 0, flash: 0 }, S.fx); }
   rebuild(); draw(); loadFonts(); document.fonts.ready.then(loadFonts);
   requestAnimationFrame(loop);
 }
