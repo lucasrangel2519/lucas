@@ -135,7 +135,7 @@ textarea{min-height:110px;resize:vertical;line-height:1.45}
       <div class="row" style="margin:10px 0"><button class="btn pri" id="rec">Gravar vídeo</button><button class="btn" id="png">Salvar quadro PNG</button></div>
       <div class="prog"><i id="bar"></i></div>
       <p id="msg"></p>
-      <p class="hint">A gravação acontece em tempo real: deixe esta aba visível até terminar. Transparente funciona no Chrome e Edge e serve para sobrepor no ProPresenter, Holyrics, OBS ou editor de vídeo.</p>
+      <p class="hint">No Chrome e no Edge o vídeo é gerado quadro a quadro: sai liso a 30 quadros/s mesmo em computador fraco, só demora mais. Deixe a aba aberta até terminar. O fundo transparente usa gravação em tempo real. Transparente funciona no Chrome e Edge e serve para sobrepor no ProPresenter, Holyrics, OBS ou editor de vídeo.</p>
       <h2 style="margin-top:18px">Lote: uma música inteira</h2>
       <p class="hint">Separe cada tela por uma linha em branco. Dentro de cada bloco, cada linha vai para uma camada, como na aba Texto. Todos usam o estilo atual.</p>
       <textarea id="batch" spellcheck="false" placeholder="TODOS OS DIAS&#10;EU ESTOU EM TUAS MÃOS&#10;&#10;E OS MEUS PECADOS&#10;LEVOU"></textarea>
@@ -172,6 +172,7 @@ textarea{min-height:110px;resize:vertical;line-height:1.45}
     </div>
   </aside>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.1/build/mp4-muxer.js" defer></script>
 <script>
 {
 /* ================= utilidades ================= */
@@ -854,7 +855,76 @@ const okM = typeof MediaRecorder !== 'undefined' ? MIMES.filter(m => MediaRecord
 $('mime').innerHTML = okM.length ? okM.map((m, i) => `<option value="${i}">${m[1]}</option>`).join('') : '<option>Seu navegador não grava vídeo</option>';
 $('bgMode').onchange = () => { if ($('bgMode').value === 'alpha') { const i = okM.findIndex(m => m[0].includes('vp9')); if (i >= 0) $('mime').value = i; } };
 
+/* ---------- exportação quadro a quadro (WebCodecs): nunca trava, sincronia exata ---------- */
+const canOffline = () => typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && window.Mp4Muxer;
+async function pickVideoCodec(W, H, fps) {
+  for (const codec of ['avc1.640033', 'avc1.4d0033', 'avc1.42003e', 'avc1.640028']) {
+    const cfg = { codec, width: W, height: H, bitrate: +$('kbps').value * 1e6, framerate: fps, avc: { format: 'avc' } };
+    try { const r = await VideoEncoder.isConfigSupported(cfg); if (r.supported) return cfg; } catch (e) {}
+  }
+  return null;
+}
+async function encodeOffline({ W, H, fps, frames, draw, audioFile, name, progress }) {
+  const vcfg = await pickVideoCodec(W, H, fps);
+  if (!vcfg) throw new Error('codec');
+  let abuf = null, acfg = null;
+  if (audioFile && typeof AudioEncoder !== 'undefined') {
+    const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+    abuf = await ac.decodeAudioData(await audioFile.arrayBuffer()); ac.close();
+    const ch = Math.min(2, abuf.numberOfChannels);
+    for (const codec of ['mp4a.40.2', 'opus']) {
+      const c = { codec, sampleRate: 48000, numberOfChannels: ch, bitrate: 192000 };
+      try { if ((await AudioEncoder.isConfigSupported(c)).supported) { acfg = c; break; } } catch (e) {}
+    }
+  }
+  const target = new Mp4Muxer.ArrayBufferTarget();
+  const muxer = new Mp4Muxer.Muxer({ target, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
+    video: { codec: 'avc', width: W, height: H, frameRate: fps },
+    audio: acfg ? { codec: acfg.codec === 'opus' ? 'opus' : 'aac', sampleRate: 48000, numberOfChannels: acfg.numberOfChannels } : undefined });
+  let err = null;
+  const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => err = e });
+  venc.configure(vcfg);
+  const R = mk(W, H), rc = R.getContext('2d');
+  for (let i = 0; i < frames; i++) {
+    if (err) throw err;
+    draw(rc, i / fps);
+    const vf = new VideoFrame(R, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+    venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close();
+    while (venc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 1));
+    if (i % 15 === 0) { progress(i / frames); ctx.drawImage(R, 0, 0, cv.width, cv.height); await new Promise(r => setTimeout(r, 0)); }
+  }
+  await venc.flush(); venc.close();
+  if (acfg) {
+    const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => err = e });
+    aenc.configure(acfg);
+    const n = abuf.length, ch = acfg.numberOfChannels, step = 48000, maxN = Math.min(n, Math.round(frames / fps * 48000));
+    for (let o = 0; o < maxN; o += step) {
+      const len = Math.min(step, maxN - o), data = new Float32Array(len * ch);
+      for (let k = 0; k < ch; k++) data.set(abuf.getChannelData(Math.min(k, abuf.numberOfChannels - 1)).subarray(o, o + len), k * len);
+      const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: len, numberOfChannels: ch, timestamp: Math.round(o / 48000 * 1e6), data });
+      aenc.encode(ad); ad.close();
+      while (aenc.encodeQueueSize > 8) await new Promise(r => setTimeout(r, 1));
+    }
+    await aenc.flush(); aenc.close();
+  }
+  if (err) throw err;
+  muxer.finalize();
+  progress(1);
+  return saveFile(name + '.mp4', new Blob([target.buffer], { type: 'video/mp4' }));
+}
+
 async function recordOne(name) {
+  const mode0 = $('bgMode').value;
+  if (canOffline() && mode0 !== 'alpha') {
+    const [W, H] = dims(), fps = +$('fps').value, sv = st();
+    recording = true; $('rec').disabled = $('recTop').disabled = true;
+    try {
+      return await encodeOffline({ W, H, fps, frames: Math.round(sv.dur * fps), name,
+        draw: (c, t) => { render(c, W, H, t, sv, mode0); tNow = t; },
+        progress: p => { $('bar').style.width = (p * 100) + '%'; say(`Gerando vídeo quadro a quadro… ${Math.round(p * 100)}%`); updTime(); } });
+    } catch (e) { say('Exportação quadro a quadro falhou, gravando em tempo real.'); }
+    finally { recording = false; $('rec').disabled = $('recTop').disabled = false; }
+  }
   if (!okM.length) { say('Este navegador não grava vídeo. Use Chrome, Edge ou Safari 18+.'); return; }
   const [W, H] = dims(), fps = +$('fps').value, m = okM[+$('mime').value] || okM[0], mode = $('bgMode').value;
   const R = mk(W, H), rc = R.getContext('2d');
@@ -919,7 +989,7 @@ $('loadJ').onchange = async e => {
 
 /* ================= música sincronizada ================= */
 const aud = $('aud');
-let SONG = { text: '', times: [], lead: .3 }, marking = false, mIdx = 0, actx = null, aSrc = null, aDest = null;
+let audFileObj = null, SONG = { text: '', times: [], lead: .3 }, marking = false, mIdx = 0, actx = null, aSrc = null, aDest = null;
 try { const o = JSON.parse(localStorage.getItem('letreiro.song')); if (o && typeof o.text === 'string') SONG = Object.assign(SONG, o); } catch (e) {}
 const saveSong = () => { try { localStorage.setItem('letreiro.song', JSON.stringify(SONG)); } catch (e) {} };
 const screens = () => SONG.text.split(/\n\s*\n/).map(b => b.split('\n').map(x => x.trim()).filter(Boolean)).filter(b => b.length);
@@ -961,7 +1031,7 @@ $('songTxt').addEventListener('input', () => { SONG.text = $('songTxt').value; s
 $('lead').addEventListener('input', () => { SONG.lead = +$('lead').value; $('leadO').textContent = fmtN(SONG.lead) + ' s'; saveSong(); });
 $('cues').addEventListener('change', e => { const i = e.target.dataset.i; if (i == null) return; SONG.times[+i] = e.target.value === '' ? null : +e.target.value; saveSong(); renderCues(); if (aud.paused) drawSong(); });
 $('cues').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (!b || !aud.src) return; const v = SONG.times[+b.dataset.go]; aud.currentTime = Math.max(0, (v ?? 0) - SONG.lead - 1); aud.play().catch(() => {}); });
-$('audFile').onchange = e => { const f = e.target.files[0]; if (!f) return; aud.src = URL.createObjectURL(f); songSay('Áudio carregado: ' + f.name); };
+$('audFile').onchange = e => { const f = e.target.files[0]; if (!f) return; audFileObj = f; aud.src = URL.createObjectURL(f); songSay('Áudio carregado: ' + f.name); };
 aud.addEventListener('seeked', () => { if (aud.paused && !recording) drawSong(); });
 aud.addEventListener('loadedmetadata', () => { if (!recording) drawSong(); });
 $('songPrev').onclick = () => { if (!aud.src) return songSay('Carregue o áudio primeiro.'); if (aud.paused) { aud.play().catch(() => {}); } else aud.pause(); };
@@ -983,6 +1053,18 @@ $('mark').onclick = () => {
 async function recordSong() {
   if (!aud.src) return songSay('Carregue o áudio primeiro.');
   const sc = screens(); if (!sc.length || SONG.times.filter(x => x != null).length === 0) return songSay('Marque os tempos antes de gravar.');
+  const mode0 = $('bgMode').value;
+  if (canOffline() && mode0 !== 'alpha' && audFileObj && aud.duration > 0) {
+    const [W, H] = dims(), fps = +$('fps').value;
+    aud.pause(); recording = true; $('songRec').disabled = true;
+    try {
+      const ok = await encodeOffline({ W, H, fps, frames: Math.round(aud.duration * fps), audioFile: audFileObj, name: slug(sc[0].join(' ')) + '-com-musica',
+        draw: (c, T) => { const { ss, t } = songSt(T); render(c, W, H, t, ss, mode0); },
+        progress: p => songSay(`Gerando vídeo quadro a quadro… ${Math.round(p * 100)}% (pode levar alguns minutos)`) });
+      songSay('Pronto.'); return ok;
+    } catch (e) { songSay('Exportação quadro a quadro falhou (' + (e.message || e) + '), gravando em tempo real.'); }
+    finally { recording = false; $('songRec').disabled = false; }
+  }
   if (!okM.length) return songSay('Este navegador não grava vídeo.');
   if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); aSrc = actx.createMediaElementSource(aud); aDest = actx.createMediaStreamDestination(); aSrc.connect(actx.destination); aSrc.connect(aDest); }
   await actx.resume();
@@ -1017,6 +1099,9 @@ async function recordSong() {
   return saveFile(name, new Blob(chunks, { type: mime.split(';')[0] }));
 }
 $('songRec').onclick = recordSong;
+
+/* API para renderização quadro a quadro (scripts de exportação offline) */
+window.__letreiro = { render, songSt, mk, state: () => S, song: () => SONG, cur: st };
 
 /* ================= início ================= */
 function start(data) {
