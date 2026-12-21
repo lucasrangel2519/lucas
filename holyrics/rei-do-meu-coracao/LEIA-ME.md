@@ -5,7 +5,7 @@ O texto entra animado nos primeiros ~2 s e depois fica aceso e parado sobre o fu
 
 | Arquivo | Tela |
 |---|---|
-| 00-titulo | GET WORSHIP · PART. ALINE FREIRE / REI DO MEU CORAÇÃO |
+| 00-titulo | REI DO MEU CORAÇÃO |
 | 01-seja-o-monte-que-percorro | Rei do meu coração / Seja o monte que percorro |
 | 02-a-fonte-que-eu-bebo | A fonte que eu bebo / És minha canção |
 | 03-seja-o-meu-esconderijo | Rei do meu coração / Seja o meu esconderijo |
